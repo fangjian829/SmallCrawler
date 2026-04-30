@@ -1,0 +1,303 @@
+# ============================================================
+# SmallCrawler 完整配置参考
+# ============================================================
+# 用法:
+#   CLI 模式:  python main.py config.yaml
+#   API 模式:  uvicorn main:app --host 0.0.0.0 --port 8000
+#              POST http://localhost:8000/api/crawl  (JSON body 同下方结构)
+#
+# 四个典型场景见文件末尾:
+#   场景1 - 公开页面 (已激活，可直接跑)
+#   场景2 - 表格多行爬取 (group_key 行对齐)
+#   场景3 - 手动 Cookie 登录
+#   场景4 - 自动登录 + JSON token 提取 (SMM 实际案例)
+# ============================================================
+
+# ============================================================
+# 顶层字段
+# ============================================================
+# name    - 任务名称（仅用于日志标识，可选）
+# url     - 目标网页 URL（必填）
+# session - 登录态配置（可选，不需要登录时整段删除）
+# proxy   - 免费代理配置（可选，默认关闭）
+# crawler - 爬虫引擎参数（可选，均有默认值）
+# rules   - 提取规则列表（必填，至少一条）
+# output  - 输出配置（可选，默认 json 输出到 stdout）
+# ============================================================
+
+# ============================================================
+# 一、session — 登录态配置（三种方式选一种，都不需要则整段删除）
+# ============================================================
+#
+# 方式A: cookie_string — 从浏览器 DevTools 直接粘贴
+#   session:
+#     cookie_string: "key1=val1; key2=val2"
+#
+# 方式B: cookies 字典 — 按 Name: Value 逐条写
+#   session:
+#     cookies:
+#       SMM_auth_token: "eyJhbGciOi..."
+#       other_cookie: "value"
+#
+# 方式C: 自动登录 — 提交登录接口，自动提取 token 转为 Cookie
+#   session:
+#     login_url: "https://xxx/api/login"        # 登录接口地址
+#     login_method: "POST"                       # 请求方法 (POST/GET)
+#     login_data:                                # 登录表单数据
+#       user_name: "your_phone"                  #   支持 ${ENV_VAR} 环境变量引用
+#       password: "your_password"
+#     login_token_path: "data.token"             # 从 JSON 响应的哪个路径取 token
+#     login_cookie_name: "SMM_auth_token"        # 将 token 设为哪个 Cookie 名
+#     login_selector: ".user-avatar"             # 可选：登录成功验证元素
+#
+# 附加字段:
+#   headers: {Authorization: "Bearer xxx"}       # 自定义请求头
+
+# ============================================================
+# 二、proxy — 免费代理配置
+# ============================================================
+# enabled            - 是否启用。true 时每次抓取前自动获取验证免费代理
+# max_proxies        - 代理池最大数量（默认 10）。先从数千候选随机采样 500，
+#                      再分批验证，取最快的 N 个。验证用目标 URL 测试可用性
+# validate_timeout   - 单个代理验证超时秒（默认 3）。越小越快但可用代理越少
+# refresh_on_startup - 保留字段，每次都会刷新
+#
+# 注意: 免费 HTTP 代理通常无法转发 HTTPS 请求。
+#       如果目标网站是 HTTPS，代理大概率失败 → 引擎自动降级为直连。
+#       需要 HTTPS 代理请使用付费代理服务。
+
+# ============================================================
+# 三、crawler — 爬虫引擎参数
+# ============================================================
+# concurrency        - 最大并发请求数（默认 1）。单 URL 保持 1 即可
+# delay_min          - 请求前最小延迟秒（默认 1.0）
+# delay_max          - 请求前最大延迟秒（默认 3.0），实际在 [min, max] 随机
+#                      设为 0,0 可跳过延迟（仅测试用，可能触发反爬）
+# max_retries        - 连接失败重试次数（默认 3），每次重试切换 UA 和代理
+# timeout            - 单次请求超时秒（默认 30）
+# follow_redirects   - 是否跟踪 HTTP 重定向（默认 true）。
+#                      带 Cookie 访问时如遇重定向循环可设为 false
+
+# ============================================================
+# 四、rules — 提取规则（每条规则提取一个字段）
+# ============================================================
+# name             - 输出字段名，也用作 group_key 对齐的标识
+# selector         - CSS 或 XPath 选择器表达式
+# selector_type    - "css" (默认) 或 "xpath"
+# attribute        - 提取的属性:
+#                      "text" = 元素内部文本（默认）
+#                      "html" = 元素内部 HTML
+#                      其他   = HTML 属性名，如 "href", "src", "data-id"
+# is_list          - false=只取第一个匹配元素（默认）
+#                    true=提取所有匹配元素，配合 group_key 做表格多行提取
+# group_key        - 行对齐分组键（默认 null=独立字段，合并到每一行）
+#                    多条规则共用一个 group_key 时，按索引逐行对齐
+#                    详见文件末尾的 group_key 机制说明
+# transform        - 转换类型（默认 "none"），见下方转换类型附录
+# transform_config - 转换参数，见下方附录
+# required         - 是否必填（默认 true），必填字段为空时丢弃该行
+
+# ============================================================
+# 五、output — 输出配置
+# ============================================================
+# format - 输出格式: "json"(默认) | "csv" | "table"
+# file   - 输出文件路径。空字符串=stdout
+
+
+# ############################################################
+# 场景1: 公开页面，提取页面标题（已激活）
+# ############################################################
+name: "httpbin.org 页面标题提取"
+url: "https://httpbin.org/"
+
+crawler:
+  concurrency: 1
+  delay_min: 1.0
+  delay_max: 3.0
+  max_retries: 3
+  timeout: 30
+
+rules:
+  - name: "page_title"
+    selector: "title"
+    selector_type: "css"
+    attribute: "text"
+    is_list: false
+    group_key: null
+    transform: "none"
+    required: true
+
+  - name: "page_heading"
+    selector: "h1"
+    selector_type: "css"
+    attribute: "text"
+    is_list: false
+    transform: "none"
+    required: false
+
+output:
+  format: "json"
+  file: ""
+
+
+# ############################################################
+# 场景2: 表格多行爬取 — group_key 行对齐
+# ############################################################
+# 假设页面结构:
+#   <div class="product"><h2>螺丝钉</h2><span class="price">12.50</span></div>
+#   <div class="product"><h2>螺母</h2><span class="price">8.80</span></div>
+#
+# 三条规则共享 group_key: "row"，按索引 0,1 对齐成两行
+#
+# name: "产品价格表格爬取"
+# url: "https://example.com/products"
+#
+# rules:
+#   - name: "product"
+#     selector: "div.product h2"
+#     is_list: true
+#     group_key: "row"
+#     transform: "none"
+#
+#   - name: "price"
+#     selector: "div.product span.price"
+#     is_list: true
+#     group_key: "row"
+#     transform: "number_parse"
+#
+#   - name: "source_url"       # 独立字段 (group_key=null) → 合并到每一行
+#     selector: "link[rel=canonical]"
+#     attribute: "href"
+#     transform: "none"
+#
+# 输出: [{"product":"螺丝钉","price":12.5,"source_url":"https://..."},
+#        {"product":"螺母","price":8.8,"source_url":"https://..."}]
+
+
+# ############################################################
+# 场景3: 手动粘贴 Cookie 登录
+# ############################################################
+# 从浏览器 DevTools → Application → Cookies 逐个复制 Name 和 Value
+#
+# name: "需要登录的页面爬取"
+# url: "https://example.com/member/data"
+#
+# session:
+#   cookies:
+#     sessionid: "abc123def456"
+#     csrftoken: "xyz789"
+#
+#   # 或用 cookie_string 直接粘贴:
+#   # cookie_string: "sessionid=abc123; csrftoken=xyz789"
+#
+# rules:
+#   - name: "data_field"
+#     selector: "div.data-value"
+#     transform: "none"
+#
+# output:
+#   format: "table"
+
+
+# ############################################################
+# 场景4: 自动登录 — JSON token 提取（SMM 实际案例）
+# ############################################################
+# SMM 登录 API 返回: {"code":0, "data":{"token":"eyJhbGci..."}}
+# 需要从 JSON body 提取 token 并设为 SMM_auth_token Cookie
+#
+# name: "SMM 有色金属价格爬取"
+# url: "https://hq.smm.cn/tungsten/category/201308090022"
+#
+# session:
+#   login_url: "https://user.smm.cn/api/usercenter/post_auth"
+#   login_method: "POST"
+#   login_data:
+#     user_name: "your_phone_number"
+#     password: "your_password"            # 或 "${SMM_PASSWORD}" 引用环境变量
+#   login_token_path: "data.token"         # 从 JSON 响应中提取 token 的路径
+#   login_cookie_name: "SMM_auth_token"    # 把 token 设为此名称的 Cookie
+#
+# crawler:
+#   follow_redirects: false     # SMM 带 Cookie 时可能重定向循环，建议关闭
+#
+# rules:
+#   - name: "material_name"
+#     selector: "h1.page-title"            # 请根据实际页面结构调整选择器
+#     selector_type: "css"
+#     attribute: "text"
+#     transform: "none"
+#
+# output:
+#   format: "table"
+
+
+# ============================================================
+# 附录A: 所有支持的转换类型 (transform) 及参数
+# ============================================================
+#
+# none        原样返回，无参数
+#
+# regex       正则提取
+#             transform_config:
+#               pattern: "\\d+\\.\\d+"     # 正则表达式
+#               group: 1                    # 捕获组编号（默认 0 = 整个匹配）
+#             示例: "价格: 12.50元" + pattern:"\\d+\\.\\d+" → "12.50"
+#
+# number_parse  去除非数字字符后转为 float（自动处理 ¥, $, 千分位逗号等）
+#             示例: "¥1,234.56" → 1234.56
+#
+# date_parse  按指定格式解析日期，输出 yyyy-MM-dd
+#             transform_config:
+#               format: "%Y-%m-%d"          # strptime 格式
+#             示例: "2026/04/29" + format:"%Y/%m/%d" → "2026-04-29"
+#
+# static_value  忽略提取值，返回固定文本
+#             transform_config:
+#               value: "元/吨"
+#
+# prefix      在提取值前添加文本
+#             transform_config:
+#               value: "https://example.com"
+#             示例: "/page/1" → "https://example.com/page/1"
+#
+# suffix      在提取值后添加文本
+#             transform_config:
+#               value: "元"
+#             示例: "12.5" → "12.5元"
+#
+# multiply    number_parse 后乘以系数
+#             transform_config:
+#               factor: 0.001
+#             示例: "68,500" → 68500 * 0.001 → 68.5
+
+# ============================================================
+# 附录B: group_key 行对齐机制详解
+# ============================================================
+#
+# 当页面上有列表/表格，你需要从每一行提取多个字段时:
+#
+# 页面结构:
+#   <div class="item"><h2>螺丝钉</h2><span class="price">12.50</span></div>
+#   <div class="item"><h2>螺母</h2><span class="price">8.80</span></div>
+#
+# 配置:
+#   rules:
+#     - name: "product"    selector: ".item h2"         is_list: true  group_key: "row"
+#     - name: "price"      selector: ".item .price"     is_list: true  group_key: "row"
+#     - name: "currency"   selector: ".currency-label"  is_list: false group_key: null
+#
+# 提取过程:
+#   规则 product → ["螺丝钉", "螺母"]
+#   规则 price   → ["12.50", "8.80"]
+#   规则 currency → ["CNY"]           (独立字段，合并到每行)
+#
+# 对齐结果:
+#   [{"product":"螺丝钉","price":"12.50","currency":"CNY"},
+#    {"product":"螺母","price":"8.80","currency":"CNY"}]
+#
+# 关键规则:
+# - group_key 相同的多条规则 → 按索引 0,1,2... 逐行对齐
+# - group_key 为 null → 独立字段，合并到每一行
+# - required: true 的字段缺失 → 丢弃整行
+# - 取所有分组中 values 最长的长度为总行数
+# ============================================================
